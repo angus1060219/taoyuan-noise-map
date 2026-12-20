@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Taoyuan Airport Noise Map 2018–2025</title>
+<!-- MapLibre GL JS is loaded from a CDN: nothing to install. -->
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #191919; }
+  #map { position: absolute; inset: 0; }
+  .panel { position: absolute; top: 16px; left: 16px; width: 290px; background: rgba(255,255,255,.95);
+           border-radius: 10px; padding: 16px 18px; box-shadow: 0 2px 12px rgba(0,0,0,.12); }
+  .year { font-size: 44px; font-weight: 700; line-height: 1; }
+  .sub { color: #666; font-size: 13px; margin: 4px 0 12px; }
+  input[type=range] { width: 100%; }
+  .row { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 4px 0; }
+  .sw { width: 18px; height: 12px; border-radius: 2px; flex: none; }
+  .stat { font-size: 13px; margin-top: 10px; border-top: 1px solid #ddd; padding-top: 10px; }
+  .stat b { font-size: 18px; }
+  .hint { font-size: 11px; color: #666; margin-top: 2px; }
+  button { margin-top: 8px; padding: 4px 10px; border: 1px solid #ccc; background: #fff; border-radius: 6px; cursor: pointer; }
+  label.toggle { display: block; font-size: 12px; margin-top: 8px; cursor: pointer; }
+  .note { font-size: 11px; color: #666; margin-top: 10px; }
+  /* station labels (HTML markers, so no font server is needed) */
+  .st-label { font-size: 11px; font-weight: 600; color: #191919; white-space: nowrap; pointer-events: none;
+              background: rgba(255,255,255,.8); padding: 1px 4px; border-radius: 3px; }
+  .hide-labels .st-label { display: none; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="panel">
+  <div class="year" id="yr">2025</div>
+  <div class="sub">Annual average noise contours · Taoyuan Intl. Airport</div>
+  <input type="range" id="slider" min="2018" max="2025" step="1" value="2025">
+  <button id="play">▶ Play</button>
+  <div style="margin-top:10px">
+    <div class="row"><span class="sw" style="background:#992f05"></span>≥75 dB · Grade 3 <span id="a75" style="margin-left:auto"></span></div>
+    <div class="row"><span class="sw" style="background:#e2611c"></span>≥65 dB · Grade 2 <span id="a65" style="margin-left:auto"></span></div>
+    <div class="row"><span class="sw" style="background:#f7a26b"></span>≥60 dB · Grade 1 <span id="a60" style="margin-left:auto"></span></div>
+  </div>
+  <div class="stat">Residents inside ≥65 dB<br><b id="p65"></b>
+    <div class="hint">Registered residents living where the yearly average is 65 dB or louder (Grade 2 or 3), estimated by area share of each village.</div>
+  </div>
+  <div class="stat">Flights this year<br><b id="fl"></b></div>
+  <label class="toggle"><input type="checkbox" id="labels" checked> Show station names</label>
+  <div class="note">Click a village or a station for details. Data: Taoyuan City EPB aircraft noise contour maps (INM 7.0d), village boundaries (MOI), village population (Taoyuan household registration offices). Not an official noise-control zoning.</div>
+</div>
+
+<script src="web_data.js"></script>
+<script>
+const COLORS = { 60: "#f7a26b", 65: "#e2611c", 75: "#992f05" };
+const LEVEL = { 0: "below 60 dB", 60: "60–65 dB (Grade 1)", 65: "65–75 dB (Grade 2)", 75: "75 dB or more (Grade 3)" };
+
+// Our own basemap (land + villages) so no tile service or API key is needed.
+const map = new maplibregl.Map({
+  container: "map",
+  style: { version: 8, sources: {},
+           layers: [{ id: "sea", type: "background", paint: { "background-color": "#e8eef4" } }] },
+  center: [121.22, 25.07],
+  zoom: 11.2
+});
+map.addControl(new maplibregl.NavigationControl(), "top-right");
+map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-right");
+
+const slider = document.getElementById("slider");
+
+map.on("load", () => {
+  map.addSource("land", { type: "geojson", data: LAND });
+  map.addSource("villages", { type: "geojson", data: VILLAGES });
+  map.addSource("contours", { type: "geojson", data: CONTOURS });
+  map.addSource("stations", { type: "geojson", data: STATIONS });
+
+  map.addLayer({ id: "land", type: "fill", source: "land", paint: { "fill-color": "#f7f7f7" } });
+  map.addLayer({ id: "land-line", type: "line", source: "land",
+                 paint: { "line-color": "#9a9a9a", "line-width": 0.8 } });
+  map.addLayer({ id: "village-fill", type: "fill", source: "villages", paint: { "fill-color": "#ffffff" } });
+  // one layer per level, louder levels added later so they sit on top
+  [60, 65, 75].forEach(d => map.addLayer({
+    id: "noise-" + d, type: "fill", source: "contours",
+    filter: ["all", ["==", ["get", "dnl"], d], ["==", ["get", "year_ad"], 2025]],
+    paint: { "fill-color": COLORS[d], "fill-opacity": 0.8, "fill-outline-color": "#ffffff" }
+  }));
+  map.addLayer({ id: "village-line", type: "line", source: "villages",
+                 paint: { "line-color": "#bdbdbd", "line-width": 0.6 } });
+  map.addLayer({ id: "stations", type: "circle", source: "stations",
+                 paint: { "circle-radius": 5, "circle-color": "#ffffff",
+                          "circle-stroke-color": "#191919", "circle-stroke-width": 1.5 } });
+
+  // station name labels as HTML markers. Default: above the dot; crowded ones go left or right.
+  const SIDE = { "Zhuwei Elementary": "right", "Haihu Elementary": "left", "Runway 23R": "right",
+                 "Kengkou Community Center": "left", "Guolin": "left", "Engine test pad": "left",
+                 "Runway 05L": "right", "Dayuan District Office": "right", "Dayuan Elementary": "top",
+                 "Runway 05R": "left" };
+  const OFFSET = { bottom: [0, -8], top: [0, 8], left: [9, 0], right: [-9, 0] };
+  STATIONS.features.forEach(f => {
+    const el = document.createElement("div");
+    el.className = "st-label";
+    el.textContent = f.properties.name_en;
+    const side = SIDE[f.properties.name_en] || "bottom";
+    new maplibregl.Marker({ element: el, anchor: side, offset: OFFSET[side] })
+      .setLngLat(f.geometry.coordinates).addTo(map);
+  });
+
+  // click a station: name and measured noise
+  map.on("click", "stations", e => {
+    const p = e.features[0].properties;
+    const m = p.dnl_2025 ? `Measured 2025 average: <b>${p.dnl_2025} dB</b>` : "No 2025 measurement";
+    new maplibregl.Popup({ offset: 8 }).setLngLat(e.lngLat)
+      .setHTML(`<b>${p.name_en}</b><br>Noise monitoring station<br>${m}`).addTo(map);
+  });
+
+  // click a village: population and noise level for the selected year
+  map.on("click", "village-fill", e => {
+    if (map.queryRenderedFeatures(e.point, { layers: ["stations"] }).length) return;
+    const p = e.features[0].properties, y = +slider.value;
+    new maplibregl.Popup().setLngLat(e.lngLat)
+      .setHTML(`<b>${p.name_en}</b> (${p.district_en} District)<br>` +
+               `${y} population: ${(+p["pop_" + y]).toLocaleString()}<br>` +
+               `Noise level: ${LEVEL[p["noise_" + y]]}`)
+      .addTo(map);
+  });
+  ["village-fill", "stations"].forEach(l => {
+    map.on("mouseenter", l, () => map.getCanvas().style.cursor = "pointer");
+    map.on("mouseleave", l, () => map.getCanvas().style.cursor = "");
+  });
+  setYear(2025);
+});
+
+function setYear(y) {
+  document.getElementById("yr").textContent = y;
+  [60, 65, 75].forEach(d => {
+    if (map.getLayer("noise-" + d))
+      map.setFilter("noise-" + d, ["all", ["==", ["get", "dnl"], d], ["==", ["get", "year_ad"], y]]);
+    const f = CONTOURS.features.find(f => f.properties.year_ad === y && f.properties.dnl === d);
+    document.getElementById("a" + d).textContent = f ? f.properties.area_km2 + " km²" : "–";
+  });
+  document.getElementById("p65").textContent = STATS[y].p65.toLocaleString() + " people";
+  document.getElementById("fl").textContent = STATS[y].flights.toLocaleString();
+}
+slider.addEventListener("input", () => setYear(+slider.value));
+
+document.getElementById("labels").addEventListener("change", e =>
+  document.body.classList.toggle("hide-labels", !e.target.checked));
+
+let timer = null;
+document.getElementById("play").addEventListener("click", e => {
+  if (timer) { clearInterval(timer); timer = null; e.target.textContent = "▶ Play"; return; }
+  e.target.textContent = "⏸ Pause";
+  timer = setInterval(() => {
+    slider.value = +slider.value >= 2025 ? 2018 : +slider.value + 1;
+    setYear(+slider.value);
+  }, 1200);
+});
+</script>
+</body>
+</html>
